@@ -1,28 +1,28 @@
 #!/usr/bin/env python3
-"""Publish the one-sentence late excuse for the make.fun bounty
+"""Hand the judge the one-sentence late excuse for the make.fun bounty
 "Funniest Late Excuse: One Sentence, Judged".
 
-The excuse lives in ``entry.txt`` beside this file: the neighbour's
-parrot has learned the alarm tone, cancelled it in a flawless
-impression of its owner's voice, and then slept in while its owner
-did exactly the same. This program reads that file as raw bytes, checks the text
-against the bounty gate (UTF-8 text, one line, 1 to 199 characters,
-not only white space), and writes the exact same bytes to
-``entry.txt`` in the output directory. Nothing is stripped, trimmed
-or re-encoded, so the judge reads precisely the sentence that was
-written.
+The excuse itself is kept in ``entry.txt`` next to this file: a
+neighbour's parrot picked up the alarm tone, switched the alarm off
+by doing a spot-on impression of its owner's voice, and then had a
+lie-in while its owner did the very same thing. This script reads
+that file as raw bytes, runs it past the bounty gate (UTF-8 text,
+a single line, between 1 and 199 characters, more than just blank
+space), and copies those exact bytes into ``entry.txt`` inside the
+output directory. Nothing is stripped, trimmed or re-encoded, so
+the judge sees precisely the sentence that was written down.
 
-Characters are counted as Unicode code points, the same way the
-gate counts them. Standard library only, no network, no clock, no
-randomness, so two runs always produce identical output.
+Length is measured in Unicode code points, matching how the gate
+counts. Only the standard library is used; there is no network,
+no clock and no randomness, so repeated runs always agree.
 
-The output directory is ``--output-dir`` when given, else
+The output directory comes from ``--output-dir`` when given, else
 ``$MAKEFUN_OUTPUT_DIR`` when set, else ``/output``.
 
-``--check`` validates ``entry.txt`` against the gate and exits
-without writing anything, so a bad entry can be caught before a
-run. ``--self-test`` publishes twice into throwaway directories
-and compares the bytes, proving the output is deterministic.
+``--check`` only validates ``entry.txt`` against the gate and then
+stops without writing anything, so a bad entry is caught before a
+real run. ``--self-test`` publishes twice into throwaway folders
+and compares the bytes, showing the output is deterministic.
 
 Exit codes: 0 success, 1 the entry fails the gate or the output
 cannot be written, 2 a command-line argument is unusable.
@@ -34,58 +34,64 @@ import sys
 import tempfile
 from pathlib import Path
 
-MAX_CHARS = 199
-MIN_CHARS = 1
+CHAR_LIMIT = 199
+CHAR_FLOOR = 1
 
 
-class EntryError(Exception):
+class GateError(Exception):
     """The entry file fails the bounty gate."""
 
 
-def entry_path() -> Path:
+def entry_file() -> Path:
     return Path(__file__).resolve().parent / "entry.txt"
 
 
-def load_entry_bytes() -> bytes:
+def read_entry_bytes() -> bytes:
     try:
-        return entry_path().read_bytes()
+        return entry_file().read_bytes()
     except FileNotFoundError as exc:
-        raise EntryError("entry.txt not found next to main.py") from exc
+        raise GateError("entry.txt not found next to main.py") from exc
     except OSError as exc:
-        raise EntryError(f"cannot read entry.txt: {exc}") from exc
+        raise GateError(f"cannot read entry.txt: {exc}") from exc
 
 
-def validate_entry(data: bytes) -> str:
-    """Decode ``data`` and validate it against the bounty gate.
+def _gate_problems(text: str) -> list:
+    """Collect every gate violation in ``text`` at once.
 
-    Every problem is reported at once, instead of stopping at the
-    first one, so one run shows the whole repair list.
+    Reporting the full list in one go, rather than bailing out on
+    the first fault, means a single run shows everything to fix.
     """
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise EntryError(f"entry.txt is not valid UTF-8: {exc}") from exc
     problems = []
     if not text or text.isspace():
         problems.append("entry is empty or only white space")
     if "\n" in text or "\r" in text:
         problems.append("entry must be a single line")
-    if len(text) < MIN_CHARS:
+    if len(text) < CHAR_FLOOR:
         problems.append(
             f"entry is {len(text)} characters, "
-            f"below the {MIN_CHARS} minimum"
+            f"below the {CHAR_FLOOR} minimum"
         )
-    if len(text) > MAX_CHARS:
+    if len(text) > CHAR_LIMIT:
         problems.append(
             f"entry is {len(text)} characters, "
-            f"over the {MAX_CHARS} limit"
+            f"over the {CHAR_LIMIT} limit"
         )
+    return problems
+
+
+def check_entry(data: bytes) -> str:
+    """Decode ``data`` and run it past the bounty gate."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise GateError(f"entry.txt is not valid UTF-8: {exc}") from exc
+    problems = _gate_problems(text)
     if problems:
-        raise EntryError("; ".join(problems))
+        raise GateError("; ".join(problems))
     return text
 
 
-def resolve_output_dir(cli_dir: str | None) -> Path:
+def pick_output_dir(cli_dir: str | None) -> Path:
     if cli_dir:
         return Path(cli_dir)
     env_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
@@ -94,17 +100,18 @@ def resolve_output_dir(cli_dir: str | None) -> Path:
     return Path("/output")
 
 
-def publish(data: bytes, out_dir: Path) -> Path:
+def publish_entry(data: bytes, out_dir: Path) -> Path:
     """Write ``data`` verbatim to ``entry.txt`` in ``out_dir``.
 
-    The write is atomic: the bytes go to a scratch file in the
-    same directory and are renamed into place, so a crash mid-write
-    can never leave a half-written entry behind for the judge.
+    The write is atomic: the bytes first land in a scratch file in
+    the same directory and are then renamed into place, so a crash
+    halfway through can never leave a half-written entry behind
+    for the judge.
     """
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise EntryError(f"cannot create output directory: {exc}") from exc
+        raise GateError(f"cannot create output directory: {exc}") from exc
     target = out_dir / "entry.txt"
     staging = out_dir / ".entry.txt.tmp"
     try:
@@ -116,41 +123,41 @@ def publish(data: bytes, out_dir: Path) -> Path:
             staging.unlink(missing_ok=True)
         except OSError:
             pass
-        raise EntryError(f"cannot write entry.txt: {exc}") from exc
+        raise GateError(f"cannot write entry.txt: {exc}") from exc
     if published != data:
-        raise EntryError("published entry.txt differs from entry.txt")
+        raise GateError("published entry.txt differs from entry.txt")
     return target
 
 
-def self_test() -> int:
-    """Publish twice into throwaway directories and compare.
+def run_self_test() -> int:
+    """Publish twice into throwaway folders and compare the bytes.
 
-    The program claims two runs always produce identical output;
-    this mode proves it rather than trusting the claim, and it
-    runs the same load, validate and atomic-publish path the
-    real run uses, so a regression in any of them fails here.
-    Nothing is left behind: both temporary directories are removed.
+    Two runs are supposed to agree exactly; this mode checks that
+    claim instead of taking it on trust. It goes through the same
+    read, check and atomic-publish steps as a real run, so any
+    regression in those steps fails here too. Both temporary
+    folders are cleaned up afterwards, leaving nothing behind.
     """
     try:
-        data = load_entry_bytes()
-        text = validate_entry(data)
-    except EntryError as exc:
+        data = read_entry_bytes()
+        text = check_entry(data)
+    except GateError as exc:
         print(f"self-test failed: {exc}", file=sys.stderr)
         return 1
-    runs = []
+    published_runs = []
     try:
-        for _ in range(2):
+        for _round in range(2):
             with tempfile.TemporaryDirectory() as tmp:
-                target = publish(data, Path(tmp))
-                runs.append(target.read_bytes())
-    except EntryError as exc:
+                target = publish_entry(data, Path(tmp))
+                published_runs.append(target.read_bytes())
+    except GateError as exc:
         print(f"self-test failed: {exc}", file=sys.stderr)
         return 1
-    if runs[0] != runs[1]:
+    if published_runs[0] != published_runs[1]:
         print("self-test failed: two runs produced different bytes",
               file=sys.stderr)
         return 1
-    if runs[0] != data:
+    if published_runs[0] != data:
         print("self-test failed: published bytes differ from entry.txt",
               file=sys.stderr)
         return 1
@@ -161,7 +168,12 @@ def self_test() -> int:
     return 0
 
 
-def parse_args(argv=None):
+def build_parser(argv=None):
+    """Build the command-line parser and parse ``argv``.
+
+    ``argv`` defaults to the real command line when left out, and
+    the parsed options are handed straight back to the caller.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--output-dir",
@@ -184,16 +196,16 @@ def parse_args(argv=None):
 
 
 def main(argv=None) -> int:
-    args = parse_args(argv)
+    args = build_parser(argv)
     if args.check and args.self_test:
         print("error: --check and --self-test cannot be combined",
               file=sys.stderr)
         return 2
     if args.self_test:
-        return self_test()
+        return run_self_test()
     try:
-        data = load_entry_bytes()
-        text = validate_entry(data)
+        data = read_entry_bytes()
+        text = check_entry(data)
         if args.check:
             print(
                 f"entry.txt is valid: {len(text)} characters, "
@@ -201,8 +213,8 @@ def main(argv=None) -> int:
                 "1 line, no trailing newline"
             )
             return 0
-        target = publish(data, resolve_output_dir(args.output_dir))
-    except EntryError as exc:
+        target = publish_entry(data, pick_output_dir(args.output_dir))
+    except GateError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(
